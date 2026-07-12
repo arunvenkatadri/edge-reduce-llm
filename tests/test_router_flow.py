@@ -1,0 +1,156 @@
+"""Router flow tests (spec §3). Covers the forbidden-escalation path explicitly
+and all failure modes, using in-process fake tiers."""
+
+from __future__ import annotations
+
+import pytest
+
+from localreduce.log.store import DecisionLog
+from localreduce.policy.schema import RoutingPolicy
+from localreduce.router.engine import RouteLabel, RouterEngine
+from tests.fakes import FakeCloud, FakeLocal
+
+
+def _policy(**overrides) -> RoutingPolicy:
+    data = {
+        "version": 1,
+        "rules": [
+            {
+                "name": "sensitive",
+                "match": {"keywords_any": ["ssn"]},
+                "route": "local",
+                "escalation": "forbidden",
+            },
+            {
+                "name": "hard",
+                "match": {"classifier_labels_any": ["complex_reasoning"]},
+                "route": "cloud",
+            },
+            {"name": "default", "match": {}, "route": "local", "escalation": "allowed"},
+        ],
+        "escalation": {"method": "self_score", "threshold": 6, "max_escalations_per_hour": 30},
+    }
+    data.update(overrides)
+    return RoutingPolicy.model_validate(data)
+
+
+def _engine(policy=None, local=None, cloud=None):
+    policy = policy or _policy()
+    return RouterEngine(
+        policy,
+        local or FakeLocal(),
+        cloud or FakeCloud(),
+        log=DecisionLog(":memory:"),
+    )
+
+
+async def test_default_route_local_high_score_no_escalation():
+    local = FakeLocal(chat="local answer", score=9, labels=[])
+    cloud = FakeCloud()
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "hi"}])
+    assert result.route == RouteLabel.LOCAL
+    assert result.text == "local answer"
+    assert cloud.calls == []  # no escalation
+
+
+async def test_low_score_escalates_to_cloud():
+    local = FakeLocal(chat="weak local answer", score=3, labels=[])
+    cloud = FakeCloud(chat="strong cloud answer")
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "hard q"}])
+    assert result.route == RouteLabel.ESCALATED
+    assert result.text == "strong cloud answer"
+    assert result.confidence == 3
+
+
+async def test_forbidden_escalation_stays_local_even_when_bad():
+    """Sensitive rule: low score must NOT escalate — data stays local."""
+    local = FakeLocal(chat="mediocre but sensitive", score=1, labels=[])
+    cloud = FakeCloud()
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "my ssn is 111"}])
+    assert result.route == RouteLabel.LOCAL
+    assert result.rule_name == "sensitive"
+    assert cloud.calls == []  # never called
+    # No self-score is even attempted on a forbidden route.
+    assert result.confidence is None
+
+
+async def test_forbidden_route_local_down_returns_503():
+    """Local down + escalation forbidden -> 503, never silently ship to cloud."""
+    local = FakeLocal(raise_http=True)
+    cloud = FakeCloud()
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "ssn 111"}])
+    assert result.status_code == 503
+    assert cloud.calls == []
+
+
+async def test_local_down_allowed_route_fails_over_to_cloud():
+    local = FakeLocal(raise_http=True)
+    cloud = FakeCloud(chat="failover answer")
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "hello"}])
+    assert result.route == RouteLabel.CLOUD_FAILOVER
+    assert result.text == "failover answer"
+
+
+async def test_cloud_route_via_classifier_label():
+    local = FakeLocal(labels=["complex_reasoning"])
+    cloud = FakeCloud(chat="cloud reasoning")
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "prove the theorem"}])
+    assert result.route == RouteLabel.CLOUD
+    assert result.rule_name == "hard"
+
+
+async def test_escalation_circuit_breaker():
+    """Once the hourly escalation budget is spent, low scores stop escalating."""
+    policy = _policy(
+        escalation={"method": "self_score", "threshold": 6, "max_escalations_per_hour": 1}
+    )
+    local = FakeLocal(chat="weak", score=2, labels=[])
+    cloud = FakeCloud(chat="cloud")
+    engine = _engine(policy=policy, local=local, cloud=cloud)
+
+    r1 = await engine.handle([{"role": "user", "content": "q1"}])
+    r2 = await engine.handle([{"role": "user", "content": "q2"}])
+    assert r1.route == RouteLabel.ESCALATED
+    assert r2.route == RouteLabel.LOCAL  # budget exhausted
+
+
+async def test_cloud_down_during_escalation_keeps_local_answer():
+    local = FakeLocal(chat="local fallback", score=2, labels=[])
+    cloud = FakeCloud(raise_exc=True)
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "q"}])
+    assert result.route == RouteLabel.LOCAL
+    assert result.text == "local fallback"
+    assert result.warning
+
+
+async def test_headers_present():
+    engine = _engine(local=FakeLocal(score=9))
+    result = await engine.handle([{"role": "user", "content": "hi"}])
+    assert result.headers["x-localreduce-route"] == RouteLabel.LOCAL
+    assert result.headers["x-localreduce-rule"] == "default"
+
+
+async def test_forced_routes_for_replay():
+    local = FakeLocal(chat="L")
+    cloud = FakeCloud(chat="C")
+    engine = _engine(local=local, cloud=cloud)
+    rl = await engine.handle([{"role": "user", "content": "x"}], force_route="local")
+    rc = await engine.handle([{"role": "user", "content": "x"}], force_route="cloud")
+    assert rl.text == "L" and rl.route == RouteLabel.LOCAL
+    assert rc.text == "C" and rc.route == RouteLabel.CLOUD
+
+
+async def test_decision_logged():
+    log = DecisionLog(":memory:")
+    engine = RouterEngine(_policy(), FakeLocal(score=9), FakeCloud(), log=log)
+    await engine.handle([{"role": "user", "content": "hi"}])
+    rows = log.all_decisions()
+    assert len(rows) == 1
+    assert rows[0]["route_decision"] == RouteLabel.LOCAL

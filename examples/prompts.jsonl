@@ -1,0 +1,6 @@
+{"prompt": "What's the capital of France?"}
+{"prompt": "Rewrite this sentence to be more concise: The meeting that we had scheduled for the purpose of discussing the quarterly results has been moved."}
+{"prompt": "Extract the email addresses from: contact alice@example.com or bob@corp.io for details."}
+{"prompt": "Write a Python function that returns the nth Fibonacci number iteratively."}
+{"prompt": "Explain the difference between a process and a thread in one paragraph."}
+{"messages": [{"role": "user", "content": "Summarize the plot of Hamlet in three sentences."}]}

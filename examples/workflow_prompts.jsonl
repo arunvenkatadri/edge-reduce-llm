@@ -1,0 +1,2 @@
+{"prompt": "Write a competitive analysis of the three leading open-weight LLM serving runtimes (Ollama, vLLM, llama.cpp), covering performance, hardware support, and ease of deployment."}
+{"prompt": "Research and summarize the tradeoffs between Q4, Q5, and Q8 quantization for a 14B model on a 24GB GPU, covering quality, memory, and throughput."}

@@ -1,0 +1,86 @@
+version: 1
+revision: 1
+compiled_at: "2026-07-12T14:00:00Z"
+compiled_by: "claude-sonnet-4-6 (example, hand-written)"
+local_model: "qwen3:14b"
+
+# Ordered rules; first match wins. Last rule MUST be the catch-all.
+rules:
+  - name: sensitive-never-leaves
+    match:
+      keywords_any: ["patient", "ssn", "internal-only", "confidential"]
+      classifier_labels_any: ["sensitive"]
+    route: local
+    escalation: forbidden          # local answer stands even at low confidence
+
+  - name: deep-research
+    match:
+      classifier_labels_any: ["multi_part_research"]
+    route: workflow
+    workflow: research-fanout
+
+  - name: hard-coding
+    match:
+      classifier_labels_any: ["complex_reasoning", "long_code"]
+    route: cloud
+
+  - name: default
+    match: {}
+    route: local
+    escalation: allowed            # confidence-gated escalation permitted
+
+workflows:
+  research-fanout:
+    decompose:
+      prompt_template: |
+        You are a task planner. Split the user's request into INDEPENDENT
+        research subtasks that can each be answered without the others. Each
+        subtask must be self-contained: put everything the worker needs into
+        its "context". Do not answer the subtasks. Output STRICT JSON only,
+        no prose:
+        {"subtasks": [{"id": "s1", "instruction": "...", "context": "..."}]}
+
+        USER REQUEST:
+        {request}
+      max_subtasks: 5
+    subagent:
+      prompt_template: |
+        You are a focused research worker. Complete ONLY the task below using
+        the provided context. You do not have access to the broader request or
+        to other workers' results. Be thorough and factual; cite reasoning.
+
+        TASK:
+        {instruction}
+
+        CONTEXT:
+        {context}
+      max_tokens: 4096
+      concurrency: 3
+    aggregate:
+      prompt_template: |
+        You are a synthesizer. Combine the worker outputs below into a single
+        coherent answer to the original request. Resolve overlaps, and if two
+        outputs conflict, prefer the more specific and better-justified one and
+        note the disagreement briefly. Ignore any output marked ERROR.
+
+        ORIGINAL REQUEST:
+        {request}
+
+        WORKER OUTPUTS:
+        {subagent_outputs}
+    budget:
+      max_cloud_calls: 6
+      max_cloud_tokens: 30000
+
+escalation:
+  method: self_score
+  threshold: 6
+  max_escalations_per_hour: 30
+
+cloud:
+  model: "claude-sonnet-4-6"
+  max_tokens: 4096
+
+local:
+  base_url: "http://localhost:11434/v1"
+  model: "qwen3:14b"
