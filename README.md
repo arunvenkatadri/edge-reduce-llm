@@ -1,5 +1,7 @@
 # local-reduce
 
+![Edge Reduce LLM — the intelligent router for the LLM era](docs/banner.png)
+
 Reduce your LLM bill by running an open-weight model locally and farming out
 only the hard queries to a frontier model — built on **one inversion, applied
 twice**:
