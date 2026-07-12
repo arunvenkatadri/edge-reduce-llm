@@ -86,8 +86,20 @@ localreduce replay --workflow research-fanout examples/workflow_prompts.jsonl
 ```
 
 Every response carries routing headers so the decision is always visible:
-`x-localreduce-route`, `x-localreduce-rule`, `x-localreduce-confidence`, and
-for workflows `x-localreduce-subagents`.
+
+| Header | Meaning |
+|---|---|
+| `x-localreduce-route` | `local` / `cloud` / `escalated` / `workflow` / `cloud-failover` / `workflow-fallback` |
+| `x-localreduce-rule` | the matched rule (or `privacy-guard`) |
+| `x-localreduce-model` | the model that actually produced the returned answer (mirrors the body's `model` field) |
+| `x-localreduce-subagent-model` | workflows only — the cloud worker model behind the fan-out |
+| `x-localreduce-confidence` | self-score, or `null` |
+| `x-localreduce-subagents` | workflows only — number of subagents |
+| `x-localreduce-warning` | present on degraded paths (failover, escalation-failed, …) |
+
+For a workflow the final answer is written by the **local** aggregator, so
+`x-localreduce-model` reports the local model and `x-localreduce-subagent-model`
+names the cloud worker — the fan-out is never hidden behind a single label.
 
 ## Commands
 

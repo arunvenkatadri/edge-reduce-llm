@@ -45,7 +45,8 @@ class EngineResult:
     status_code: int = 200
     warning: str | None = None
     headers: dict[str, str] = field(default_factory=dict)
-    model: str = ""
+    model: str = ""              # model that produced the returned answer
+    subagent_model: str | None = None  # workflow cloud worker, if any
     # bookkeeping mirrored into the decision log
     tokens_local: int = 0
     tokens_cloud: int = 0
@@ -298,6 +299,11 @@ class RouterEngine:
             return await self._workflow_fallback(messages, class_text, exc)
 
         route = RouteLabel.WORKFLOW_FALLBACK if wf.fell_back else RouteLabel.WORKFLOW
+        # On the normal path the final answer is written by the LOCAL aggregator;
+        # only the fallback path (decompose failed) returns a single cloud call.
+        # Report that honestly, and surface the cloud worker model separately.
+        final_model = self.cloud.model if wf.fell_back else self.local.model
+        subagent_model = None if wf.fell_back else self.cloud.model
         return EngineResult(
             text=wf.text,
             route=route,
@@ -305,7 +311,8 @@ class RouterEngine:
             subagents=wf.subagent_count,
             subagent_failures=wf.subagent_failures,
             workflow_name=rule.workflow,
-            model=self.cloud.model,
+            model=final_model,
+            subagent_model=subagent_model,
             tokens_local=wf.tokens_local,
             tokens_cloud=wf.tokens_cloud,
             cost_usd=wf.cost_usd,
@@ -345,7 +352,12 @@ class RouterEngine:
             "x-localreduce-confidence": (
                 str(result.confidence) if result.confidence is not None else "null"
             ),
+            # Model that produced the returned answer — visible without parsing
+            # the body. Matches the body's `model` field.
+            "x-localreduce-model": result.model or "",
         }
+        if result.subagent_model:
+            headers["x-localreduce-subagent-model"] = result.subagent_model
         if result.subagents is not None:
             headers["x-localreduce-subagents"] = str(result.subagents)
         if result.warning:

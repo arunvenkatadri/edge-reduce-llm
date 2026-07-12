@@ -137,6 +137,25 @@ async def test_headers_present():
     assert result.headers["x-localreduce-rule"] == "default"
 
 
+async def test_model_header_reflects_actual_model():
+    # local answer -> local model in header + body-facing field
+    local = FakeLocal(chat="L", score=9)  # FakeLocal.model == "fake-local"
+    engine = _engine(local=local, cloud=FakeCloud())
+    r = await engine.handle([{"role": "user", "content": "hi"}])
+    assert r.model == "fake-local"
+    assert r.headers["x-localreduce-model"] == "fake-local"
+    assert "x-localreduce-subagent-model" not in r.headers
+
+
+async def test_escalated_model_header_is_cloud():
+    local = FakeLocal(chat="weak", score=2)
+    cloud = FakeCloud(chat="strong")  # FakeCloud.model == "fake-cloud"
+    engine = _engine(local=local, cloud=cloud)
+    r = await engine.handle([{"role": "user", "content": "q"}])
+    assert r.route == RouteLabel.ESCALATED
+    assert r.headers["x-localreduce-model"] == "fake-cloud"
+
+
 async def test_forced_routes_for_replay():
     local = FakeLocal(chat="L")
     cloud = FakeCloud(chat="C")
@@ -211,6 +230,45 @@ async def test_privacy_defaults_can_be_disabled():
     r = await engine.handle([{"role": "user", "content": "the patient chart"}])
     # No guard, no sensitive rule -> ordinary default local route.
     assert r.rule_name == "default"
+
+
+async def test_workflow_model_attribution():
+    """The final workflow answer is written by the LOCAL aggregator; the cloud
+    worker model is surfaced separately, not as the primary model."""
+    import json
+
+    policy = RoutingPolicy.model_validate(
+        {
+            "version": 1,
+            "privacy": {"use_default_keywords": False},
+            "rules": [
+                {"name": "research", "match": {"classifier_labels_any": ["research"]}, "route": "workflow", "workflow": "wf"},
+                {"name": "default", "match": {}, "route": "local", "escalation": "allowed"},
+            ],
+            "workflows": {
+                "wf": {
+                    "decompose": {"prompt_template": "{request}"},
+                    "subagent": {"prompt_template": "{instruction}{context}"},
+                    "aggregate": {"prompt_template": "{subagent_outputs}"},
+                }
+            },
+        }
+    )
+
+    def local_router(messages):
+        c = messages[-1]["content"]
+        if "[subtask" in c:
+            return "AGG FINAL"
+        return json.dumps({"subtasks": [{"id": "s1", "instruction": "a", "context": "x"}]})
+
+    local = FakeLocal(chat=local_router, labels=["research"])
+    cloud = FakeCloud(chat="worker")
+    engine = _engine(policy=policy, local=local, cloud=cloud)
+    r = await engine.handle([{"role": "user", "content": "research this"}])
+    assert r.route == RouteLabel.WORKFLOW
+    assert r.model == "fake-local"                        # aggregator
+    assert r.headers["x-localreduce-model"] == "fake-local"
+    assert r.headers["x-localreduce-subagent-model"] == "fake-cloud"  # worker
 
 
 async def test_decision_logged():
