@@ -106,6 +106,30 @@ for workflows `x-localreduce-subagents`.
 policy and no log history. Every approved tune archives the old policy to
 `policy_history/` and bumps `revision:`; `rollback` restores it.
 
+## Keeping queries on-device
+
+Sensitivity is treated as a hard guarantee, not a routing preference. A
+top-level `privacy` block is checked **before any rule** — and before the
+forced routes used by eval or a client override — so a matching query is pinned
+local with escalation forbidden and can never leave the machine:
+
+```yaml
+privacy:
+  keywords_any: ["nda", "acme-internal"]      # your terms (case-insensitive)
+  regex_any: ["\\b\\d{3}-\\d{2}-\\d{4}\\b"]    # e.g. an SSN pattern
+  use_default_keywords: true                   # baseline: patient, ssn,
+                                               # confidential, internal-only
+```
+
+The built-in defaults (`patient`, `ssn`, `confidential`, `internal-only`) are
+always active unless you set `use_default_keywords: false`, so a brand-new or
+minimal policy still protects the obvious cases. The check runs on the raw text
+with no model call, so nothing is sent anywhere to decide. You can *also* keep a
+sensitive rule (`route: local`, `escalation: forbidden`) for
+classifier-label-based detection — the two layers complement each other, but the
+`privacy` guard is the one that doesn't depend on rule ordering or the compiler
+getting a rule right.
+
 ## The policy
 
 `routing_policy.yaml` is compiled, not hand-authored (though you can — see

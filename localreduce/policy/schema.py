@@ -15,6 +15,17 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+# Baseline sensitive terms that force a query to stay local, active unless a
+# policy explicitly disables them. Intentionally conservative to limit false
+# positives; users add their own via privacy.keywords_any / regex_any.
+DEFAULT_SENSITIVE_KEYWORDS: list[str] = [
+    "patient",
+    "ssn",
+    "confidential",
+    "internal-only",
+]
+
+
 class Route(str, Enum):
     local = "local"
     cloud = "cloud"
@@ -106,6 +117,32 @@ class Workflow(BaseModel):
     budget: WorkflowBudget = Field(default_factory=WorkflowBudget)
 
 
+class Privacy(BaseModel):
+    """Hard privacy guard (spec §2: sensitivity is an independent axis).
+
+    Evaluated by the router BEFORE any rule. A match forces the query local
+    with escalation forbidden — the answer never leaves the machine, regardless
+    of what the rules say. This is a guarantee independent of rule ordering or
+    the compiler getting a sensitive rule right. Built-in defaults are always
+    active unless ``use_default_keywords`` is set false.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    keywords_any: list[str] = Field(default_factory=list)  # user-added terms
+    regex_any: list[str] = Field(default_factory=list)
+    use_default_keywords: bool = True
+    rule_name: str = "privacy-guard"
+
+    def effective_keywords(self) -> list[str]:
+        """User keywords plus built-in defaults (unless disabled), lowercased
+        and de-duplicated for case-insensitive substring matching."""
+        kws = {k.lower() for k in self.keywords_any}
+        if self.use_default_keywords:
+            kws.update(DEFAULT_SENSITIVE_KEYWORDS)
+        return sorted(kws)
+
+
 class EscalationSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -141,6 +178,7 @@ class RoutingPolicy(BaseModel):
 
     rules: list[Rule]
     workflows: dict[str, Workflow] = Field(default_factory=dict)
+    privacy: Privacy = Field(default_factory=Privacy)
     escalation: EscalationSettings = Field(default_factory=EscalationSettings)
     cloud: CloudTier = Field(default_factory=CloudTier)
     local: LocalTier = Field(default_factory=LocalTier)

@@ -4,6 +4,16 @@ compiled_at: "2026-07-12T14:00:00Z"
 compiled_by: "claude-sonnet-4-6 (example, hand-written)"
 local_model: "qwen3:14b"
 
+# Hard privacy guard: evaluated BEFORE any rule. A match forces the query local
+# with escalation forbidden — it never leaves the machine, no matter what the
+# rules below say. Built-in defaults (patient, ssn, confidential, internal-only)
+# are always active unless use_default_keywords is false; add your own terms and
+# regexes here.
+privacy:
+  keywords_any: []            # e.g. ["nda", "acme-internal"]
+  regex_any: []               # e.g. ["\\b\\d{3}-\\d{2}-\\d{4}\\b"]  (SSN pattern)
+  use_default_keywords: true
+
 # Ordered rules; first match wins. Last rule MUST be the catch-all.
 rules:
   - name: sensitive-never-leaves

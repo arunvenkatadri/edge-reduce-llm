@@ -45,6 +45,14 @@ The policy MUST be valid against this schema (pydantic v2):
   {instruction} and {context}; aggregate uses {request} and {subagent_outputs}.
   The decompose template MUST instruct the local model to output strict JSON:
   {"subtasks":[{"id":"...","instruction":"...","context":"..."}]}
+- privacy: {keywords_any:[str], regex_any:[str], use_default_keywords:bool}
+  The HARD privacy guard, checked before any rule. A match forces the query
+  local with escalation forbidden — it never leaves the machine. Built-in
+  defaults (patient, ssn, confidential, internal-only) are always on unless
+  use_default_keywords is false. Put terms/patterns the user says must stay
+  on-device HERE, not only in a rule — this guarantee is independent of rule
+  ordering. You may ALSO keep a sensitive rule (route:local, escalation:
+  forbidden) for classifier-label-based detection; the two layers complement.
 - escalation: {method:"self_score", threshold:0..10, max_escalations_per_hour}
 - cloud: {model, max_tokens}
 - local: {base_url, model}

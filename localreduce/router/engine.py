@@ -10,6 +10,7 @@ lives here so both paths behave identically.
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -94,6 +95,17 @@ class RouterEngine:
             policy.escalation.max_escalations_per_hour, clock=clock
         )
         self._mono = lambda: time.monotonic() * 1000.0
+        # Privacy guard: compiled once, evaluated before any rule.
+        self._privacy_keywords = policy.privacy.effective_keywords()
+        self._privacy_regexes = [re.compile(p) for p in policy.privacy.regex_any]
+
+    def _privacy_match(self, text: str) -> bool:
+        """True if the request hits the hard privacy guard — never leaves the
+        machine (checked before rules, before any classifier call)."""
+        lowered = text.lower()
+        if any(k in lowered for k in self._privacy_keywords):
+            return True
+        return any(r.search(text) for r in self._privacy_regexes)
 
     async def handle(
         self, messages: list[dict], force_route: str | None = None
@@ -103,7 +115,13 @@ class RouterEngine:
         class_text = extract_classification_text(messages)
         request_hash = hashlib.sha256(class_text.encode()).hexdigest()[:16]
 
-        if force_route == "local":
+        # Hard privacy guard runs first — even ahead of forced routes, so a
+        # forced-cloud eval or a client override can never leak a sensitive
+        # query off the machine.
+        if self._privacy_match(class_text):
+            result = await self._do_local(messages, class_text, allow_escalation=False)
+            rule_name = self.policy.privacy.rule_name
+        elif force_route == "local":
             result = await self._do_local(messages, class_text, allow_escalation=False)
             rule_name = "forced-local"
         elif force_route == "cloud":

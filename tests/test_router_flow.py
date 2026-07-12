@@ -17,7 +17,7 @@ def _policy(**overrides) -> RoutingPolicy:
         "rules": [
             {
                 "name": "sensitive",
-                "match": {"keywords_any": ["ssn"]},
+                "match": {"keywords_any": ["topsecret"]},
                 "route": "local",
                 "escalation": "forbidden",
             },
@@ -69,7 +69,7 @@ async def test_forbidden_escalation_stays_local_even_when_bad():
     local = FakeLocal(chat="mediocre but sensitive", score=1, labels=[])
     cloud = FakeCloud()
     engine = _engine(local=local, cloud=cloud)
-    result = await engine.handle([{"role": "user", "content": "my ssn is 111"}])
+    result = await engine.handle([{"role": "user", "content": "this is topsecret stuff"}])
     assert result.route == RouteLabel.LOCAL
     assert result.rule_name == "sensitive"
     assert cloud.calls == []  # never called
@@ -82,7 +82,7 @@ async def test_forbidden_route_local_down_returns_503():
     local = FakeLocal(raise_http=True)
     cloud = FakeCloud()
     engine = _engine(local=local, cloud=cloud)
-    result = await engine.handle([{"role": "user", "content": "ssn 111"}])
+    result = await engine.handle([{"role": "user", "content": "topsecret data"}])
     assert result.status_code == 503
     assert cloud.calls == []
 
@@ -145,6 +145,72 @@ async def test_forced_routes_for_replay():
     rc = await engine.handle([{"role": "user", "content": "x"}], force_route="cloud")
     assert rl.text == "L" and rl.route == RouteLabel.LOCAL
     assert rc.text == "C" and rc.route == RouteLabel.CLOUD
+
+
+async def test_privacy_guard_default_keyword_forces_local():
+    """A default sensitive keyword hits the hard guard before any rule."""
+    local = FakeLocal(chat="stays home", score=1, labels=[])
+    cloud = FakeCloud()
+    # Policy with NO sensitive rule at all — the guard must still fire.
+    policy = RoutingPolicy.model_validate(
+        {"version": 1, "rules": [{"name": "default", "match": {}, "route": "local", "escalation": "allowed"}]}
+    )
+    engine = _engine(policy=policy, local=local, cloud=cloud)
+    result = await engine.handle([{"role": "user", "content": "the patient chart shows..."}])
+    assert result.route == RouteLabel.LOCAL
+    assert result.rule_name == "privacy-guard"
+    assert cloud.calls == []
+    assert result.confidence is None  # no self-score, no escalation
+
+
+async def test_privacy_guard_beats_forced_cloud():
+    """Even an explicit force_route='cloud' cannot leak a sensitive query."""
+    local = FakeLocal(chat="stays home")
+    cloud = FakeCloud()
+    engine = _engine(local=local, cloud=cloud)
+    result = await engine.handle(
+        [{"role": "user", "content": "my ssn is 111-22-3333"}], force_route="cloud"
+    )
+    assert result.route == RouteLabel.LOCAL
+    assert result.rule_name == "privacy-guard"
+    assert cloud.calls == []
+
+
+async def test_privacy_guard_user_regex():
+    policy = RoutingPolicy.model_validate(
+        {
+            "version": 1,
+            "privacy": {"regex_any": [r"\bACME-\d{4}\b"], "use_default_keywords": False},
+            "rules": [{"name": "default", "match": {}, "route": "local", "escalation": "allowed"}],
+        }
+    )
+    engine = _engine(policy=policy, local=FakeLocal(), cloud=FakeCloud())
+    r = await engine.handle([{"role": "user", "content": "see doc ACME-4821 please"}])
+    assert r.rule_name == "privacy-guard"
+
+
+async def test_privacy_guard_local_down_returns_503():
+    """Guard + local down must 503, never fail over to cloud."""
+    local = FakeLocal(raise_http=True)
+    cloud = FakeCloud()
+    engine = _engine(local=local, cloud=cloud)
+    r = await engine.handle([{"role": "user", "content": "confidential memo"}])
+    assert r.status_code == 503
+    assert cloud.calls == []
+
+
+async def test_privacy_defaults_can_be_disabled():
+    policy = RoutingPolicy.model_validate(
+        {
+            "version": 1,
+            "privacy": {"use_default_keywords": False},
+            "rules": [{"name": "default", "match": {}, "route": "local", "escalation": "allowed"}],
+        }
+    )
+    engine = _engine(policy=policy, local=FakeLocal(score=9), cloud=FakeCloud())
+    r = await engine.handle([{"role": "user", "content": "the patient chart"}])
+    # No guard, no sensitive rule -> ordinary default local route.
+    assert r.rule_name == "default"
 
 
 async def test_decision_logged():
